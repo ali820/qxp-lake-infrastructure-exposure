@@ -1,0 +1,36 @@
+# Cache
+cache/
+
+# Data (raw, processed, outputs — too large for git)
+data/
+
+# Claude internal
+.claude/
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+dist/
+build/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Large data files
+*.osm.pbf
+*.osm.bz2
+*.zip
+
+# Environment
+.env
+.venv/
+
+# Temporary and checkpoint files
+*.partial
+*.lock
