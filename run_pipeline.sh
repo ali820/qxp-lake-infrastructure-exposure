@@ -10,7 +10,7 @@
 
 set -e
 
-PYTHON="${PYTHON:-/opt/miniconda3/envs/gee/bin/python}"
+PYTHON="${PYTHON:-python3}"
 
 echo "============================================"
 echo " QXP Lake-Infrastructure Exposure Pipeline"

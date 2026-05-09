@@ -1,110 +1,136 @@
 # qxp-lake-infrastructure-exposure
 
-## Project purpose
+Pipeline for assessing present-day transportation infrastructure exposure to long-term lake expansion across the Qinghai–Xizang Plateau (QXP).
 
-This project assesses the **present-day exposure** of transportation infrastructure (roads and railways) to long-term lake expansion across the Qinghai–Xizang Plateau (QXP). It does **not** reconstruct historical road/rail networks, and it does **not** claim that historical infrastructure risk has increased over time. The core question is:
-
-> Given the current (present-day) transportation network, which sections are spatially exposed to lakes that have undergone long-term expansion?
-
-## Important framing note
-
-- This study evaluates **current infrastructure exposure to past lake expansion**, not historical risk evolution.
-- Historical road/railway networks are difficult to obtain consistently across the entire QXP; therefore, we overlay observed lake expansion onto the present-day transportation network.
-- All results are interpreted as **present-day exposure** or **current spatial exposure**, never as "historical risk increase" or "historical infrastructure impact."
-- GLAD is the configured primary product for the 1999–2023 analysis. The GLAD waterC2 extraction completed successfully (115,525 rows, 1999–2023, 4,621 HydroLAKES polygons).
-- The QXP study-area boundary was refined to TPBoundary_HF (Krasovsky_1940_Albers → EPSG:4326, 2,609,757 km²), which is a tighter mask excluding western and marginal low-elevation areas. The refined boundary contains 3,803 HydroLAKES polygons, of which 944 are ≥ 1.0 km².
-- The pipeline has been run to completion with the refined boundary. Key results: 72 expanding lakes (613 km² combined expansion), 48,115 km transport network, LIEI range 0.12–0.78, 18 of 65 assessed expanding lakes within 5 km of transport.
-
-## Data requirements
-
-Before running the pipeline, you need to prepare the following input data:
-
-| Data | Expected path | Source |
-|------|--------------|--------|
-| QXP boundary | `data/raw/qxp_boundary/qxp_boundary.shp` | TPBoundary_HF (refined QXP boundary, converted to EPSG:4326) |
-| HydroLAKES polygons | `data/raw/hydrolakes/hydrolakes_qxp.shp` | HydroLAKES database, clipped to QXP |
-| Roads | `data/raw/roads/roads_qxp.shp` | OSM trunk highways + Natural Earth 1:10m major roads, clipped to QXP |
-| Railways | `data/raw/railways/railways_qxp.shp` | OpenStreetMap railways, clipped to QXP |
-| Primary lake area CSV | `data/raw/lake_area_csv/qxp_lake_area_glad_1999_2023.csv` | Local conda `gee` GEE export (see `scripts/gee_extract_lake_area.py`) |
-| JRC reference lake area CSV | `data/raw/lake_area_csv/qxp_lake_area_1984_2021.csv` | JRC GSW v1.4 export used for 1999–2021 overlap diagnostics |
-
-## Script descriptions
-
-### `scripts/00_check_inputs.py`
-Reads `config.yaml` and verifies that all required input files exist. Prints current debug settings, year range, and thresholds.
-
-### `scripts/01_prepare_vectors.py`
-Loads QXP boundary, HydroLAKES, roads, and railways. Repairs invalid geometries, reprojects to EPSG:6933, clips to the QXP extent, standardises transport source/class fields, and merges roads + railways into a single transport layer. Also writes `data/processed/transport_network_summary.csv`. In debug mode, subsets to a small number of lakes and their surrounding transport lines.
-
-### `scripts/02_lake_area_change.py`
-Reads the configured primary GLAD annual lake area CSV (1999–2023), joins it with lake vector geometries, and computes per-lake change metrics: ΔA (km²), expansion rate (%), and slope (km²/yr). Identifies expanding lakes based on configurable thresholds. By default the script fails if the configured start or end year is absent, so a missing 2023 export cannot silently fall back to a shorter period.
-
-### `scripts/07_water_product_consistency.py`
-Compares GLAD and JRC lake-area series during their overlapping years (1999–2021). It writes lake-level diagnostics and a summary of correlation, RMSE, and expansion-class agreement.
-
-### `scripts/03_transport_distance.py`
-For each expanding lake, computes the nearest distance to the current transport network and the total transport length within 1, 3, 5, and 10 km buffers.
-
-### `scripts/04_exposure_index.py`
-Computes the Lake–Infrastructure Exposure Index (LIEI) by log-transforming area expansion and expansion rate, min–max normalising four components, and applying weighted summation. Classifies lakes into Low, Moderate, High, and Very high exposure quartiles.
-
-### `scripts/05_figures.py`
-Generates summary figures: histograms of lake expansion and distance to transport, LIEI classification bar chart, top-30 high-exposure lake table, and a simple spatial distribution map.
-
-### `scripts/06_sensitivity_analysis.py`
-Tests the sensitivity of LIEI rankings to full-factorial weight multipliers (0.5, 0.75, 1.0, 1.25, and 1.5 for each component; 624 non-baseline combinations after renormalisation). Reports Spearman rank correlation, category change percentage, and top-30 overlap. Generates a three-panel sensitivity figure.
-
-### `scripts/utils.py`
-Shared utilities: config loading, directory creation, file existence checks, geometry cleaning, min–max normalisation, and safe file writing.
-
-### `scripts/gee_extract_lake_area.py`
-Canonical local conda `gee` Python script using the GEE Python API to extract annual lake water area from GLAD waterC2 annual percent tiles for 1999–2023. Annual area is computed as the pixel-area-weighted sum of `water_percent / 100`. The script follows the same asset-load, annual-extraction, flatten, and Drive-export pattern as the JRC extraction workflow.
-
-### `gee/01_extract_glad_lake_area.js`
-Code Editor template for the same GLAD extraction, retained for manual inspection or emergency reruns from the browser. It is not the primary workflow.
-
-### `scripts/gee_extract_full.py`
-Fallback Python script using a local HydroLAKES shapefile to construct a GEE FeatureCollection for the same GLAD 1999–2023 extraction. It does not simplify HydroLAKES geometries by default. Set `EE_PROJECT` only if your Earth Engine account requires an explicit project.
-
-### `scripts/gee_export_water_boundary.py`
-Python script using the GEE Python API to export JRC water boundary rasters for key historical years. This is retained for visual inspection, not for the GLAD primary analysis.
-
-### `scripts/download_osm_roads.py`
-Optional raw-data helper that downloads OSM highways and railways for the QXP using tiled Overpass API queries with JSON output. It can request motorway through residential road classes across multiple Overpass instances with automatic retry. The current manuscript analysis uses the prepared road layer described above: OSM trunk highways plus Natural Earth 1:10m major roads.
-
-## How to run
+## Quick start
 
 ```bash
+git clone https://github.com/ali820/qxp-lake-infrastructure-exposure.git
 cd qxp-lake-infrastructure-exposure
+pip install -r requirements.txt
+# Prepare input data (see below), then:
 bash run_pipeline.sh
 ```
 
-The pipeline stops on the first error (`set -e`). Each step depends on the outputs of the previous step. The script uses `/opt/miniconda3/envs/gee/bin/python` by default; override it with `PYTHON=/path/to/python bash run_pipeline.sh` if needed.
+Override the default Python interpreter with `PYTHON=/path/to/python bash run_pipeline.sh` if needed.
 
-### Pipeline steps
+## Input data
 
-| Step | Script | Description |
-|------|--------|-------------|
-| 00 | `scripts/00_check_inputs.py` | Verify all input files exist |
-| 01 | `scripts/01_prepare_vectors.py` | Load, clean, reproject, clip vector layers |
-| 02 | `scripts/02_lake_area_change.py` | Compute per-lake area change metrics |
-| 03 | `scripts/07_water_product_consistency.py` | Compare GLAD and JRC over 1999–2021 |
-| 04 | `scripts/03_transport_distance.py` | Compute lake-to-transport proximity |
-| 05 | `scripts/04_exposure_index.py` | Compute LIEI and classify lakes |
-| 06 | `scripts/05_figures.py` | Generate summary figures |
-| 07 | `scripts/06_sensitivity_analysis.py` | Test LIEI weight sensitivity |
+All input files go under `data/raw/`. Paths are configured in `config.yaml`.
 
-## Debug mode
+| File | Expected path | How to obtain |
+|------|--------------|---------------|
+| QXP boundary | `data/raw/qxp_boundary/qxp_boundary.shp` | TPBoundary_HF (EPSG:4326) |
+| HydroLAKES polygons | `data/raw/hydrolakes/hydrolakes_qxp.shp` | [HydroLAKES v1.0](https://www.hydrosheds.org), clipped to QXP boundary |
+| Roads | `data/raw/roads/roads_qxp.shp` | OSM trunk highways + [Natural Earth 1:10m](https://www.naturalearthdata.com) major roads, clipped to QXP |
+| Railways | `data/raw/railways/railways_qxp.shp` | OpenStreetMap railways, clipped to QXP |
+| GLAD lake area CSV | `data/raw/lake_area_csv/qxp_lake_area_glad_1999_2023.csv` | Generated by GLAD extraction (see below) |
+| JRC lake area CSV | `data/raw/lake_area_csv/qxp_lake_area_1984_2021.csv` | Generated by JRC GSW v1.4 extraction (see `gee/01_extract_jrc_lake_area.js`) |
 
-Set `analysis.debug: true` in `config.yaml` to run the pipeline on a small subset of lakes. This is useful for:
+`config.yaml` expects all six files to exist. Missing files will cause step 00 to fail.
 
-- Testing the pipeline with new input data
-- Checking outputs without long processing times
-- Developing and debugging individual scripts
+## GLAD annual lake area extraction
+
+Three approaches are provided for extracting annual lake water area from GLAD waterC2 (1999–2023):
+
+| Script | Method | Use when |
+|--------|--------|----------|
+| `scripts/gee_extract_glad_local.py` | Direct GCS read via rasterio | **Recommended.** Fast, no GEE quota limits. Requires `GS_NO_SIGN_REQUEST=YES` for public bucket access. |
+| `scripts/gee_extract_lake_area.py` | GEE Python API + uploaded assets | GEE project available, assets pre-uploaded. Exports CSV to Google Drive. |
+| `scripts/gee_extract_full.py` | GEE Python API + local shapefile | Fallback. Uploads HydroLAKES from local file each run. |
+
+The local extraction reads GLAD tiles directly from `gs://earthenginepartners-hansen/waterC2` and processes one tile per year, extracting per-lake sub-windows in memory. Peak memory is ~3.2 GB with 2 workers.
+
+```bash
+conda activate gee
+GS_NO_SIGN_REQUEST=YES python scripts/gee_extract_glad_local.py
+```
+
+Output: `data/raw/lake_area_csv/qxp_lake_area_glad_1999_2023.csv` (columns: `Hylak_id`, `year`, `water_area_km2`).
+
+## Pipeline steps
+
+| Step | Script | Input | Output |
+|------|--------|-------|--------|
+| 00 | `scripts/00_check_inputs.py` | `config.yaml`, all input files | Pass/fail + config summary |
+| 01 | `scripts/01_prepare_vectors.py` | Boundary, HydroLAKES, roads, railways | `data/processed/lakes_qxp.gpkg`, `roads_qxp.gpkg`, `railways_qxp.gpkg`, `transport_qxp.gpkg`, `transport_network_summary.csv` |
+| 02 | `scripts/02_lake_area_change.py` | GLAD CSV, `lakes_qxp.gpkg` | `lake_change_stats.csv`, `lake_change_qxp.gpkg`, `expanding_lakes_qxp.gpkg` |
+| 03 | `scripts/07_water_product_consistency.py` | GLAD CSV, JRC CSV | `water_product_consistency.csv`, `water_product_consistency_summary.csv` |
+| 04 | `scripts/03_transport_distance.py` | `expanding_lakes_qxp.gpkg`, `transport_qxp.gpkg` | `lake_transport_exposure_base.csv`, `lake_transport_exposure_base.gpkg` |
+| 05 | `scripts/04_exposure_index.py` | `lake_transport_exposure_base.gpkg` | `qxp_lake_infrastructure_exposure.csv`, `qxp_lake_infrastructure_exposure.gpkg`, `top_30_high_exposure_lakes.csv` |
+| 06 | `scripts/05_figures.py` | All above outputs | 12 figures in `data/outputs/figures/` |
+| 07 | `scripts/06_sensitivity_analysis.py` | `qxp_lake_infrastructure_exposure.gpkg` | `data/outputs/sensitivity/sensitivity_weights.csv` + figure |
+
+Steps 03–07 depend on step 02 output; step 02 depends on step 01 output. The pipeline shell script respects this order.
+
+## Output files
+
+All outputs go to `data/processed/` (intermediate) and `data/outputs/` (final).
+
+### Key output tables
+
+| File | Contents |
+|------|----------|
+| `qxp_lake_infrastructure_exposure.csv` | Per-lake LIEI with all component values and categories |
+| `top_30_high_exposure_lakes.csv` | Top-30 lakes by LIEI |
+| `lake_change_stats.csv` | Per-lake ΔA, expansion rate, slope for all assessed lakes |
+| `water_product_consistency_summary.csv` | GLAD/JRC overlap diagnostics (median r, RMSE, classification agreement) |
+
+### Figures (12 PNG files)
+
+| Figure | Description |
+|--------|-------------|
+| `fig01_study_area.png` | QXP boundary, all lakes, transport network |
+| `fig02_total_area_timeseries.png` | Total lake area 1999–2023 with trend |
+| `fig03_top_lake_trajectories.png` | Annual area for top-8 expanding lakes |
+| `fig04_start_vs_end.png` | A_start vs A_end scatter (all assessed lakes) |
+| `fig05_delta_vs_rate.png` | ΔA vs expansion rate (expanding lakes, coloured by LIEI) |
+| `fig06_lake_change_breakdown.png` | Expanding/decreasing/stable classification |
+| `fig07_hist_delta_area.png` | Histogram of ΔA |
+| `fig08_hist_distance.png` | Histogram of nearest distance to transport |
+| `fig09_proximity_curves.png` | Cumulative distance + buffer transport boxplots |
+| `fig10_liei_bar.png` | LIEI category bar chart |
+| `fig11_liei_spatial_map.png` | Expanding lakes spatial map coloured by LIEI |
+| `fig12_top5_buffer_maps.png` | 15 km detail views of top-5 highest-LIEI lakes |
+
+## Configuration
+
+Edit `config.yaml` to adjust:
+
+- **Analysis parameters**: year range, lake area thresholds, expansion rate thresholds, buffer distances
+- **Exposure index weights**: four-component weights with and without distance contraction
+- **CRS**: default `EPSG:6933` (equal-area)
+- **Debug mode**: set `analysis.debug: true` to run on a small lake subset for fast iteration
+
+### Debug mode
 
 When `debug: true`:
-- `01_prepare_vectors.py` keeps only the first `debug_lake_count` lakes and clips transport to a 20 km buffer around them
-- `03_transport_distance.py` processes only the debug subset
-- All other scripts automatically pick up the reduced datasets
+- `01_prepare_vectors.py` keeps the first `debug_lake_count` lakes and clips transport to a 20 km buffer
+- All downstream scripts automatically use the reduced dataset
 
 Set `debug: false` for the full production run.
+
+## Dependencies
+
+```
+geopandas>=0.14
+pandas>=2.1
+numpy>=1.24
+shapely>=2.0
+rasterio>=1.3
+pyogrio>=0.7
+matplotlib>=3.8
+mapclassify>=2.6
+scipy>=1.11
+scikit-learn>=1.3
+pyyaml>=6.0
+```
+
+The GEE extraction scripts (`scripts/gee_extract_*.py`) additionally require `earthengine-api` and an authenticated Earth Engine account.
+
+## Optional utilities
+
+| Script | Purpose |
+|--------|---------|
+| `scripts/download_osm_roads.py` | Download OSM roads/railways for QXP via Overpass API (if prepared layers are unavailable) |
+| `scripts/gee_export_water_boundary.py` | Export JRC water boundary rasters for visual inspection |

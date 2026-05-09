@@ -4,6 +4,11 @@ cache/
 # Data (raw, processed, outputs — too large for git)
 data/
 
+# Non-code project files
+manuscript/
+notebooks/
+project_plan.md
+
 # Claude internal
 .claude/
 
