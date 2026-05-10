@@ -167,11 +167,19 @@ def fig02_total_area_timeseries(
     ax.set_ylabel("Total water area (km²)")
     ax.set_title(f"Total lake water area across assessed lakes ({start_year}–{end_year})")
 
-    # Trend line, excluding low-coverage years
-    x = valid.index.values
+    # Trend line with 95% confidence band, excluding low-coverage years
+    x = valid.index.values.astype(float)
     y = valid["total_water_area_km2"].values
     slope, intercept, r, _, _ = stats.linregress(x, y)
-    ax.plot(x, slope * x + intercept, "--", color="grey", linewidth=1,
+    y_pred = slope * x + intercept
+    n = len(x)
+    x_mean = x.mean()
+    s_err = np.sqrt(np.sum((y - y_pred) ** 2) / (n - 2))
+    x_smooth = np.linspace(x.min(), x.max(), 200)
+    ci = s_err * stats.t.ppf(0.975, n - 2) * np.sqrt(1 / n + (x_smooth - x_mean) ** 2 / np.sum((x - x_mean) ** 2))
+    y_smooth = slope * x_smooth + intercept
+    ax.fill_between(x_smooth, y_smooth - ci, y_smooth + ci, color="grey", alpha=0.15, label="95% CI")
+    ax.plot(x_smooth, y_smooth, "--", color="grey", linewidth=1,
             label=f"Trend = {slope:.0f} km² yr⁻¹ (r = {r:.3f})")
     if invalid_years:
         ax.text(

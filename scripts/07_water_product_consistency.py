@@ -165,9 +165,9 @@ def main():
 
     print("[1/3] Loading primary and reference lake-area tables...")
     primary = pd.read_csv(paths["lake_area_csv"])
-    reference_path = paths.get("jrc_lake_area_csv")
+    reference_path = paths.get("glad_lake_area_csv")
     if not reference_path:
-        print("  No JRC reference CSV configured; skipping consistency diagnostics.")
+        print("  No GLAD reference CSV configured; skipping consistency diagnostics.")
         return 0
     reference = pd.read_csv(reference_path)
 

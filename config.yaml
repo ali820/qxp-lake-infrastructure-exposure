@@ -7,23 +7,25 @@ paths:
   hydrolakes: data/raw/hydrolakes/hydrolakes_qxp.shp
   roads: data/raw/roads/roads_qxp.shp
   railways: data/raw/railways/railways_qxp.shp
-  lake_area_csv: data/raw/lake_area_csv/qxp_lake_area_glad_1999_2023.csv
-  jrc_lake_area_csv: data/raw/lake_area_csv/qxp_lake_area_1984_2021.csv
+  lake_area_csv: data/raw/lake_area_csv/qxp_lake_area_1984_2021.csv
+  glad_lake_area_csv: data/raw/lake_area_csv/qxp_lake_area_glad_1999_2023.csv
   processed_dir: data/processed
   output_dir: data/outputs
 
 data_sources:
-  primary_lake_area: "GLAD global surface water dynamics waterC2 annual percent"
-  primary_period: "1999-2023"
-  consistency_reference: "JRC Global Surface Water YearlyHistory v1.4"
+  primary_lake_area: "JRC Global Surface Water YearlyHistory v1.4"
+  primary_period: "1992-2021"
+  consistency_reference: "GLAD global surface water dynamics waterC2 annual percent"
   consistency_period: "1999-2021 overlap"
 
 crs:
   target: "EPSG:6933"
 
 analysis:
-  start_year: 1999
-  end_year: 2023
+  start_year: 1992
+  end_year: 2021
+  start_window_years: 1
+  end_window_years: 1
   require_exact_years: true
   min_annual_nonzero_pct: 95.0
   min_lake_area_km2: 1.0

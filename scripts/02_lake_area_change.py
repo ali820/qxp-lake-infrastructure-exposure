@@ -72,6 +72,8 @@ def main():
 
     start_year = analysis["start_year"]
     end_year = analysis["end_year"]
+    start_win = analysis.get("start_window_years", 1)
+    end_win = analysis.get("end_window_years", 1)
     min_area = analysis["min_lake_area_km2"]
     delta_thresh = analysis["delta_area_threshold_km2"]
     rate_thresh = analysis["expansion_rate_threshold_percent"]
@@ -121,8 +123,13 @@ def main():
         years_arr = valid.index.values.astype(float)
         areas_arr = valid.values.astype(float)
 
-        a_start = valid.loc[valid.index >= y1].iloc[0] if (valid.index >= y1).any() else np.nan
-        a_end = valid.loc[valid.index <= y2].iloc[-1] if (valid.index <= y2).any() else np.nan
+        # Multi-year window averages for start and end
+        start_years = [y for y in range(y1, y1 + start_win)]
+        end_years = [y for y in range(y2 - end_win + 1, y2 + 1)]
+        start_values = valid[valid.index.isin(start_years)]
+        end_values = valid[valid.index.isin(end_years)]
+        a_start = start_values.mean() if len(start_values) > 0 else np.nan
+        a_end = end_values.mean() if len(end_values) > 0 else np.nan
 
         delta = a_end - a_start if (pd.notna(a_start) and pd.notna(a_end)) else np.nan
         rate = (delta / a_start * 100.0) if (pd.notna(a_start) and a_start > 0) else np.nan
