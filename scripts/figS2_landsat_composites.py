@@ -36,11 +36,22 @@ BANDS = {"green": "green", "nir": "nir08", "swir2": "swir22"}
 
 SATELLITE_LABEL = {1992: "Landsat 5", 2005: "Landsat 5/7", 2021: "Landsat 8"}
 
+def _satellite_label(year):
+    """Return human-readable satellite label for a given year."""
+    if year in SATELLITE_LABEL:
+        return SATELLITE_LABEL[year]
+    if year <= 2012:
+        return f"Landsat 5 ({year})"
+    else:
+        return f"Landsat 8 ({year})"
+
 # Planetary Computer STAC endpoint
 STAC_URL = "https://planetarycomputer.microsoft.com/api/stac/v1/search"
 
-# Buffer in CRS units (metres, EPSG:6933)
-IMAGE_HALF_SIZE_M = 12000  # 12 km each side → 24 × 24 km image
+# Half-size of the square image window in EPSG:3857 metres
+# 25 km each side → 50 × 50 km image; large enough to frame the biggest lake
+# (Gozha ~34 km max extent) with ~30% margin
+IMAGE_HALF_SIZE_M = 25000
 
 # Target CRS for raster display (web mercator for nice false-colour)
 RASTER_CRS = "EPSG:3857"
@@ -53,37 +64,49 @@ def _requests_session():
     return s
 
 
-def find_landsat_scenes(lon, lat, year, max_cloud=30, max_results=10):
-    """Search Planetary Computer STAC for least-cloudy Landsat scenes."""
-    bbox = [lon - 0.8, lat - 0.8, lon + 0.8, lat + 0.8]
+def find_landsat_scenes(lon, lat, year, max_cloud=30, max_results=20):
+    """Search Planetary Computer STAC for least-cloudy Landsat scenes.
+
+    Uses adaptive bbox expansion: starts with a tight window (0.3 deg) to find
+    scenes that actually cover the lake, then expands if needed.
+    """
     dt = f"{year}-07-01/{year}-10-31"
 
-    payload = {
-        "collections": ["landsat-c2-l2"],
-        "datetime": dt,
-        "bbox": bbox,
-        "query": {"eo:cloud_cover": {"lt": max_cloud}},
-        "limit": max_results,
-        "sortby": [{"field": "eo:cloud_cover", "direction": "asc"}],
-    }
+    # Relax cloud threshold for early years when coverage was sparser
+    if year <= 1995:
+        max_cloud = 50
 
-    session = _requests_session()
-    resp = session.post(STAC_URL, json=payload, timeout=30)
-    resp.raise_for_status()
-    items = resp.json().get("features", [])
+    for half_deg in (0.3, 0.6, 0.9):
+        bbox = [lon - half_deg, lat - half_deg, lon + half_deg, lat + half_deg]
+        payload = {
+            "collections": ["landsat-c2-l2"],
+            "datetime": dt,
+            "bbox": bbox,
+            "query": {"eo:cloud_cover": {"lt": max_cloud}},
+            "limit": max_results,
+            "sortby": [{"field": "eo:cloud_cover", "direction": "asc"}],
+        }
 
-    results = []
-    for item in items:
-        if item.get("assets", {}).get("swir22") is None:
-            continue
-        sat = item["properties"].get("platform", "")
-        if year <= 2011 and sat not in ("landsat-5", "landsat-7"):
-            continue
-        if year >= 2013 and sat not in ("landsat-8", "landsat-9"):
-            continue
-        results.append(planetary_computer.sign(item))
+        session = _requests_session()
+        resp = session.post(STAC_URL, json=payload, timeout=30)
+        resp.raise_for_status()
+        items = resp.json().get("features", [])
 
-    return results[:8]  # top 8 least-cloudy
+        results = []
+        for item in items:
+            if item.get("assets", {}).get("swir22") is None:
+                continue
+            sat = item["properties"].get("platform", "")
+            if year <= 2011 and sat not in ("landsat-5", "landsat-7"):
+                continue
+            if year >= 2013 and sat not in ("landsat-8", "landsat-9"):
+                continue
+            results.append(planetary_computer.sign(item))
+
+        if len(results) >= 4:
+            return results[:8]
+
+    return results[:8]
 
 
 def composite_from_items(items, bands, bounds_merc, resolution=30):
@@ -98,10 +121,13 @@ def composite_from_items(items, bands, bounds_merc, resolution=30):
         qa_url = item["assets"].get("qa_pixel", {}).get("href")
         band_urls = [item["assets"][bk]["href"] for bk in band_keys]
         try:
-            arrays, valid = _read_one_scene(band_urls, qa_url, bounds_merc, resolution, h, w)
+            arrays, valid, overlap_px = _read_one_scene(band_urls, qa_url, bounds_merc, resolution, h, w)
         except Exception:
             continue
-        if arrays is None or valid is None or valid.sum() < 0.05 * h * w:
+        if arrays is None or valid is None:
+            continue
+        # Require at least 5% overlap and 5% valid pixels within the overlap area
+        if overlap_px < 0.05 * h * w or valid.sum() < max(1000, 0.03 * overlap_px):
             continue
         for i, bk in enumerate(band_keys):
             stack[bk][read_items] = arrays[i]
@@ -132,57 +158,78 @@ def _raster_shape(bounds_merc, resolution):
 
 
 def _read_one_scene(band_urls, qa_url, bounds_merc, resolution, h_full, w_full):
-    """Read one Landsat scene for the requested bounds.
+    """Read one Landsat scene for the requested bounds and warp to target grid.
 
-    Returns arrays as full-frame (h_full, w_full) numpy arrays with zeros
-    outside the scene extent, and a valid mask of the same shape.
+    Returns (arrays, valid, overlap_pixels) where arrays and valid are
+    full-frame (h_full, w_full) numpy arrays in the target CRS (EPSG:3857).
     """
     import warnings
 
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         with rasterio.open(qa_url) as src_qa:
-            # Transform Web Mercator bounds to raster CRS
+            # Transform EPSG:3857 target bounds to raster CRS
             bounds_raster = rasterio.warp.transform_bounds("EPSG:3857", src_qa.crs, *bounds_merc)
-            # Get window in pixel coords (may extend beyond raster)
+            # Get window in pixel coords
             win = rasterio.windows.from_bounds(*bounds_raster, transform=src_qa.transform)
             win = win.round_offsets().round_lengths()
-            # Clip window to raster extent (may raise WindowError if no overlap)
             win_full = rasterio.windows.Window(0, 0, src_qa.width, src_qa.height)
             try:
                 win_clipped = win.intersection(win_full)
             except rasterio.errors.WindowError:
-                return None, None
+                return None, None, 0
             if win_clipped.width <= 0 or win_clipped.height <= 0:
-                return None, None
-            # Pixel offset of the clipped window within the full frame
-            row_off = int(round(win_clipped.row_off - win.row_off))
-            col_off = int(round(win_clipped.col_off - win.col_off))
+                return None, None, 0
+            overlap_pixels = int(win_clipped.width * win_clipped.height)
+
+            # Read QA band in native CRS
             qa_clip = src_qa.read(1, window=win_clipped)
 
     # Landsat C2 L2 QA_PIXEL: 0=Fill, 1=Dilated Cloud, 3=Cloud, 4=Shadow, 5=Snow
+    # Snow/ice omitted — on the Tibetan Plateau bright bare ground is often
+    # misclassified as snow, and snow/ice is a valid land-cover type for viz.
     fill = (qa_clip & 0b1) != 0
     dilated = ((qa_clip >> 1) & 1) != 0
     cloud = ((qa_clip >> 3) & 1) != 0
     shadow = ((qa_clip >> 4) & 1) != 0
-    snow = ((qa_clip >> 5) & 1) != 0
-    valid_clip = ~(fill | dilated | cloud | shadow | snow)
+    valid_clip = ~(fill | dilated | cloud | shadow)
 
-    # Place clipped data into full-frame arrays
+    # Warp each band from native CRS to EPSG:3857 target grid
+    from rasterio.warp import reproject
+    target_transform = rasterio.transform.from_bounds(*bounds_merc, width=w_full, height=h_full)
+
     arrays_full = []
     for url in band_urls:
         with rasterio.open(url) as src:
-            data_clip = src.read(1, window=win_clipped).astype(np.float32)
-        data_full = np.zeros((h_full, w_full), dtype=np.float32)
-        data_full[row_off:row_off + data_clip.shape[0],
-                  col_off:col_off + data_clip.shape[1]] = data_clip
-        arrays_full.append(data_full)
+            src_data = src.read(1, window=win_clipped).astype(np.float32)
+        # Build source transform for the clipped window
+        src_transform = rasterio.windows.transform(win_clipped, src.transform)
+        dest = np.zeros((h_full, w_full), dtype=np.float32)
+        reproject(
+            source=src_data,
+            destination=dest,
+            src_transform=src_transform,
+            src_crs=src.crs,
+            dst_transform=target_transform,
+            dst_crs="EPSG:3857",
+            resampling=rasterio.enums.Resampling.bilinear,
+        )
+        arrays_full.append(dest)
 
-    valid = np.zeros((h_full, w_full), dtype=bool)
-    valid[row_off:row_off + valid_clip.shape[0],
-          col_off:col_off + valid_clip.shape[1]] = valid_clip
+    # Warp valid mask (nearest-neighbour to keep binary)
+    valid_full = np.zeros((h_full, w_full), dtype=np.uint8)
+    src_transform = rasterio.windows.transform(win_clipped, src_qa.transform)
+    reproject(
+        source=valid_clip.astype(np.uint8),
+        destination=valid_full,
+        src_transform=src_transform,
+        src_crs=src_qa.crs,
+        dst_transform=target_transform,
+        dst_crs="EPSG:3857",
+        resampling=rasterio.enums.Resampling.nearest,
+    )
 
-    return arrays_full, valid
+    return arrays_full, valid_full.astype(bool), overlap_pixels
 
 
 def make_false_color_rgb(composite):
@@ -238,16 +285,21 @@ def render_one_lake(lake_row, transport_gdf, year, ax):
     lon, lat = get_lake_lonlat(lake_geom)
     bounds_merc = get_lake_image_bounds(lake_geom)
 
-    # Find and composite Landsat scenes
-    items = find_landsat_scenes(lon, lat, year)
-    if not items:
-        ax.text(0.5, 0.5, "No imagery", transform=ax.transAxes, ha="center", va="center")
-        ax.set_title(f"{year}", fontsize=9)
-        return
+    # Find and composite Landsat scenes, with fallback to adjacent years
+    composite = None
+    actual_year = year
+    fallback_years = [year] + [y for d in (1, -1, 2, -2) if (y := year + d) != year]
+    for try_year in fallback_years:
+        items = find_landsat_scenes(lon, lat, try_year)
+        if not items:
+            continue
+        composite = composite_from_items(items, BANDS, bounds_merc)
+        if composite is not None:
+            actual_year = try_year
+            break
 
-    composite = composite_from_items(items, BANDS, bounds_merc)
     if composite is None:
-        ax.text(0.5, 0.5, "Cloud/no data", transform=ax.transAxes, ha="center", va="center")
+        ax.text(0.5, 0.5, "No imagery", transform=ax.transAxes, ha="center", va="center")
         ax.set_title(f"{year}", fontsize=9)
         return
 
@@ -259,9 +311,9 @@ def render_one_lake(lake_row, transport_gdf, year, ax):
     transport_clip = transport_merc[transport_merc.geometry.intersects(img_box)].copy()
     transport_clip = transport_clip.set_geometry(transport_clip.geometry.intersection(img_box))
 
-    # Plot RGB
+    # Plot RGB — use aspect='auto' so the composite fills the subplot panel
     xmin, ymin, xmax, ymax = bounds_merc
-    ax.imshow(rgb, extent=[xmin, xmax, ymin, ymax], interpolation="bilinear")
+    ax.imshow(rgb, extent=[xmin, xmax, ymin, ymax], interpolation="bilinear", aspect="auto")
 
     # Lake outline
     lake_merc = gpd.GeoSeries([lake_geom], crs="EPSG:6933").to_crs("EPSG:3857").iloc[0]
@@ -288,7 +340,11 @@ def render_one_lake(lake_row, transport_gdf, year, ax):
     ax.set_ylim(ymin, ymax)
     ax.set_xticks([])
     ax.set_yticks([])
-    ax.set_title(f"{year}  ({SATELLITE_LABEL.get(year, '')})", fontsize=9)
+    if actual_year != year:
+        title_str = f"{year} → {actual_year}  ({_satellite_label(actual_year)})"
+    else:
+        title_str = f"{year}  ({_satellite_label(year)})"
+    ax.set_title(title_str, fontsize=9)
 
 
 def main():
